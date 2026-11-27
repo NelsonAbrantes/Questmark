@@ -347,6 +347,20 @@ local function CreateLine(block)
     local data = self.data
     if not (data and data.onClick) then return end
     self.text:SetTextColor(1, 1, 1)
+    -- A quest you don't have: the game's own tooltip for it (its title and
+    -- what it asks), so you know what it is before asking, then the tip
+    if data.questID then
+      local tooltip = _G.GameTooltip
+      tooltip:SetOwner(self, "ANCHOR_RIGHT")
+      if pcall(tooltip.SetHyperlink, tooltip, "quest:"..data.questID..":-1") and tooltip:NumLines() > 0 then
+        if data.tip then
+          tooltip:AddLine(" ")
+          tooltip:AddLine(data.tip, 0.4, 0.8, 1, true)
+        end
+        tooltip:Show()
+        return
+      end
+    end
     if data.tip then
       _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       _G.GameTooltip:SetText(data.tip, 1, 1, 1, 1, true)
@@ -380,7 +394,10 @@ end
 local function UpdateTitleColor(block)
   local entry = block.entry
   local r, g, b
-  if entry.kind == "quest" then
+  if entry.planReady then
+    -- (a group plan's quest finished, waiting to be turned in: GroupLead.lua)
+    r, g, b = 0.25, 0.85, 0.25
+  elseif entry.kind == "quest" then
     r, g, b = Core.QuestColor(entry.id, entry.level)
   else
     r, g, b = Core:Color(Profile().questNameColor)

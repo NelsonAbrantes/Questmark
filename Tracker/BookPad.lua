@@ -243,6 +243,9 @@ local function PageButtons()
   for _, button in ipairs(parts.buttons) do
     if button:IsShown() and button:IsEnabled() then list[#list + 1] = button end
   end
+  -- (a party member's quest not taken yet: Ask to share, QuestText.lua)
+  local ask = parts.buttons.ask
+  if ask and ask:IsShown() then list[#list + 1] = ask end
   return list
 end
 

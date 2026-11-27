@@ -425,13 +425,80 @@ local function DropFor(rollID)
   return drop
 end
 
+-- What's counted, its color, and the window's button for it (the count shows
+-- on the button's corner; the names who chose it, in its tooltip)
 local COUNTED = {
-  { "Need", { STATE.NeedMainSpec, STATE.NeedOffSpec }, "59e659" },
-  { "Transmog", { STATE.Transmog }, "cc8cff" },
-  { "Greed", { STATE.Greed }, "ffd133" },
-  { "Pass", { STATE.Pass }, "8c8c8c" },
+  { "Need", { STATE.NeedMainSpec, STATE.NeedOffSpec }, "59e659", "NeedButton" },
+  { "Transmog", { STATE.Transmog }, "cc8cff", "TransmogButton" },
+  { "Greed", { STATE.Greed }, "ffd133", "GreedButton" },
+  { "Pass", { STATE.Pass }, "8c8c8c", "PassButton" },
 }
 
+-- The names of those who chose a kind (class colored), and how many chose it
+local function Names(drop, kind)
+  local names, count = {}, 0
+  for _, info in ipairs(drop and drop.rollInfos or {}) do
+    for _, state in ipairs(kind[2]) do
+      if info.state == state then
+        count = count + 1
+        if Core.Readable(info.playerName) and info.playerName then
+          local class = Core.Readable(info.playerClass) and info.playerClass
+          local color = class and _G.RAID_CLASS_COLORS and _G.RAID_CLASS_COLORS[class]
+          -- (no numbers: the game rolls them all at the end, once everyone chose)
+          names[#names + 1] = color and ("|c"..color.colorStr..info.playerName.."|r") or info.playerName
+        end
+      end
+    end
+  end
+  return names, count
+end
+
+-- The roll's buttons are in the window's LootButtonContainer: by their key
+-- ("NeedButton"...), else by the roll each makes (its ID: Need 1, Greed 2,
+-- Transmog 4, Pass 0)
+local ROLL_IDS = { NeedButton = 1, GreedButton = 2, TransmogButton = 4, PassButton = 0 }
+local function RollButton(window, kind)
+  local key = kind[4]
+  local box = window.LootButtonContainer
+  local button = window[key] or (box and box[key])
+  if button or not box then return button end
+  window.questmarkButtons = window.questmarkButtons or {}
+  if window.questmarkButtons[key] then return window.questmarkButtons[key] end
+  for _, child in ipairs({ box:GetChildren() }) do
+    local parentKey = child.GetParentKey and child:GetParentKey()
+    if child:IsObjectType("Button") and (parentKey == key
+      or (not parentKey and child:GetID() == ROLL_IDS[key] and key ~= "PassButton")) then
+      window.questmarkButtons[key] = child
+      return child
+    end
+  end
+end
+
+-- A button's count, on its bottom right corner (made once)
+local function Badge(window, button, kind)
+  if button.questmarkCount then return button.questmarkCount end
+  local count = button:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+  count:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", 3, -2)
+  local r, g, b = tonumber(kind[3]:sub(1, 2), 16) / 255, tonumber(kind[3]:sub(3, 4), 16) / 255,
+    tonumber(kind[3]:sub(5, 6), 16) / 255
+  count:SetTextColor(r, g, b)
+  -- (who chose it, after the game's own tooltip for the button)
+  button:HookScript("OnEnter", function ()
+    if not WindowsOn() then return end
+    local names = window.rollID and Names(DropFor(window.rollID), kind) or {}
+    if #names == 0 then return end
+    if GameTooltip:GetOwner() ~= button then
+      GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+      GameTooltip:SetText(kind[1])
+    end
+    GameTooltip:AddLine(table.concat(names, ", "), 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  button.questmarkCount = count
+  return count
+end
+
+-- The line under one window: your number, once you rolled
 local function Extra(window)
   if window.questmark then return window.questmark end
   local extra = CreateFrame("Frame", nil, window)
@@ -443,56 +510,28 @@ local function Extra(window)
   extra.text:SetAllPoints()
   extra.text:SetJustifyH("CENTER")
   extra.text:SetWordWrap(false)
-  extra:EnableMouse(true)
-  extra:SetScript("OnEnter", function (self)
-    local drop = self.rollID and DropFor(self.rollID)
-    if not (drop and drop.rollInfos) then return end
-    GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    for _, kind in ipairs(COUNTED) do
-      local names = {}
-      for _, info in ipairs(drop.rollInfos) do
-        for _, state in ipairs(kind[2]) do
-          if info.state == state and Core.Readable(info.playerName) and info.playerName then
-            local class = Core.Readable(info.playerClass) and info.playerClass
-            local color = class and _G.RAID_CLASS_COLORS and _G.RAID_CLASS_COLORS[class]
-            names[#names + 1] = color and ("|c"..color.colorStr..info.playerName.."|r") or info.playerName
-          end
-        end
-      end
-      if #names > 0 then
-        GameTooltip:AddLine("|cff"..kind[3]..kind[1].."|r ("..#names..")")
-        GameTooltip:AddLine(table.concat(names, ", "), 1, 1, 1, true)
-      end
-    end
-    GameTooltip:Show()
-  end)
-  extra:SetScript("OnLeave", function () GameTooltip:Hide() end)
   window.questmark = extra
   return extra
 end
 
--- The line under one window: the counts so far, and your number
+-- One window: the counts so far on its buttons, and your number under it
 local function UpdateWindow(window)
   local rollID = window.rollID
   local extra = Extra(window)
-  extra.rollID = rollID
-  if not (WindowsOn() and rollID and window:IsShown()) then extra:Hide() return end
-  local parts = {}
-  local mine = myRoll[rollID]
-  if mine then
-    parts[#parts + 1] = (mine[2] and "|cff59e659" or "|cffff5959").."You: "..mine[1].."|r"
-  end
-  local drop = DropFor(rollID)
+  local on = WindowsOn() and rollID and window:IsShown()
+  local drop = on and DropFor(rollID)
   for _, kind in ipairs(COUNTED) do
-    local count = 0
-    for _, info in ipairs(drop and drop.rollInfos or {}) do
-      for _, state in ipairs(kind[2]) do
-        if info.state == state then count = count + 1 end
-      end
+    local button = RollButton(window, kind)
+    if button then
+      local badge = Badge(window, button, kind)
+      local count = 0
+      if on then count = select(2, Names(drop, kind)) end
+      badge:SetText(count > 0 and count or "")
     end
-    if count > 0 then parts[#parts + 1] = "|cff"..kind[3]..kind[1].." "..count.."|r" end
   end
-  extra.text:SetText(table.concat(parts, "  ·  "))
+  local mine = on and myRoll[rollID]
+  if not mine then extra:Hide() return end
+  extra.text:SetText((mine[2] and "|cff59e659" or "|cffff5959").."You: "..mine[1].."|r")
   extra:Show()
 end
 
@@ -572,6 +611,7 @@ end)
 
 Core:OnChange(function (key)
   if key == "enable" then
+    Core.db.global.rollLog = nil -- (a test's log, kept by a version never released)
     PlaceMover()
     HookWindows()
     for _, event in ipairs({ "START_LOOT_ROLL", "CANCEL_LOOT_ROLL", "MAIN_SPEC_NEED_ROLL", "LOOT_HISTORY_UPDATE_DROP" }) do

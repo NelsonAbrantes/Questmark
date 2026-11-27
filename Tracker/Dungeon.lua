@@ -197,6 +197,18 @@ local function JournalAddon(name)
       })
     end
   end
+  -- (only the drops of one boss alone: an item several bosses can drop,
+  -- seen in a loot, marked another of them killed each time the loot showed)
+  local owners = {}
+  for _, boss in ipairs(bosses) do
+    for id in pairs(boss.drops or {}) do owners[id] = (owners[id] or 0) + 1 end
+  end
+  for _, boss in ipairs(bosses) do
+    for id in pairs(boss.drops or {}) do
+      if owners[id] > 1 then boss.drops[id] = nil end
+    end
+    if boss.drops and next(boss.drops) == nil then boss.drops = nil end
+  end
   return #bosses > 0 and bosses or nil
 end
 
@@ -856,18 +868,26 @@ end
 local function LookInLoot()
   local Count, Source = _G.GetNumLootItems, _G.GetLootSourceInfo
   if not (Count and Source) then return end
+  local run = Run()
   for slot = 1, Count() or 0 do
-    if _G.GetLootSlotLink then
-      local ok, link = pcall(_G.GetLootSlotLink, slot)
-      if ok then LookAtDrop(link) end
-    end
     -- (guid, how many, guid, how many...: an area loot has several corpses)
     local sources = { pcall(Source, slot) }
+    local creatures, boss = 0, false
     if sources[1] then
       for i = 2, #sources, 2 do
         local npcID = NpcID(sources[i])
-        if npcID then Killed(nil, nil, npcID, false) end
+        if npcID then
+          creatures = creatures + 1
+          if run and FindBoss(run, nil, nil, npcID) then boss = true end
+          Killed(nil, nil, npcID, false)
+        end
       end
+    end
+    -- (its item says which boss died, unless the corpses looted are known
+    -- and none is a boss: trash can drop a boss's item too)
+    if _G.GetLootSlotLink and (boss or creatures == 0) then
+      local ok, link = pcall(_G.GetLootSlotLink, slot)
+      if ok then LookAtDrop(link) end
     end
   end
 end

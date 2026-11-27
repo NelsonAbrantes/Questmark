@@ -338,20 +338,31 @@ function Core.PlaceDungeonStats(card, entry, top, width, animate)
     deaths:Hide()
   end
 
-  -- In the middle of the card, side by side
-  local total = -CHIP_GAP
-  for _, chip in ipairs({ xp, gold, loot, deaths }) do
-    if chip:IsShown() then total = total + chip:GetWidth() + CHIP_GAP end
-  end
-  x = (width - total) / 2
+  -- In the middle of the card, side by side; the ones that don't fit (a
+  -- narrow card, big numbers) go on a row below, also in the middle
+  local rows, row, rowWidth = {}, {}, -CHIP_GAP
   for _, chip in ipairs({ xp, gold, loot, deaths }) do
     if chip:IsShown() then
+      local wide = chip:GetWidth() + CHIP_GAP
+      if #row > 0 and rowWidth + wide > width then
+        rows[#rows + 1] = { chips = row, width = rowWidth }
+        row, rowWidth = {}, -CHIP_GAP
+      end
+      row[#row + 1] = chip
+      rowWidth = rowWidth + wide
+    end
+  end
+  if #row > 0 then rows[#rows + 1] = { chips = row, width = rowWidth } end
+  for i, line in ipairs(rows) do
+    x = (width - line.width) / 2
+    local y = top + (i - 1) * (height + 4)
+    for _, chip in ipairs(line.chips) do
       chip:ClearAllPoints()
-      chip:SetPoint("TOPLEFT", card, "TOPLEFT", x, -top)
+      chip:SetPoint("TOPLEFT", card, "TOPLEFT", x, -y)
       x = x + chip:GetWidth() + CHIP_GAP
     end
   end
-  return height + 4
+  return math.max(1, #rows) * (height + 4)
 end
 
 ---

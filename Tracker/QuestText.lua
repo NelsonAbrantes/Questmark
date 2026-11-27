@@ -580,16 +580,25 @@ local function UpdateButtons()
   local bar = pageButtons.bar
   if not bar then return end
   local questID = selected
+  -- (a party member's quest not taken yet: only Ask to share)
+  local offer = book.openDone and book.openDone.offer and book.openDone or nil
   -- (not over the map)
-  bar:SetShown(questID ~= nil and not (mapView and mapView:IsShown()))
-  if not questID then return end
+  bar:SetShown((questID ~= nil or offer ~= nil) and not (mapView and mapView:IsShown()))
+  if not (questID or offer) then return end
+  for i = 1, 4 do pageButtons[i]:SetShown(not offer) end
+  pageButtons.ask:SetShown(offer and true or false)
+  if offer then
+    pageButtons.ask.label:SetText("Ask "..(offer.who or "them").." to share")
+    if pageButtons[5] then pageButtons[5]:Hide() end
+  else
   pageButtons[1]:SetEnabled(selectedHasMap and true or false)
   pageButtons[2].label:SetText(InTracker(questID) and "Untrack" or "Track")
   pageButtons[3]:SetEnabled(C_QuestLog.IsPushableQuest and C_QuestLog.IsPushableQuest(questID)
     and _G.IsInGroup() and true or false)
   pageButtons[4]:SetEnabled((C_QuestLog.CanAbandonQuest == nil or C_QuestLog.CanAbandonQuest(questID)) and true or false)
+  end
   -- (the group's leader: Guide group, GroupLead.lua)
-  if pageButtons[5] then
+  if pageButtons[5] and not offer then
     pageButtons[5]:SetShown(Core.CanGuide and Core.CanGuide() or false)
     local plan = Core.GroupPlan and Core.GroupPlan()
     local words = "Guide group"
@@ -603,7 +612,9 @@ local function UpdateButtons()
     pageButtons[5].label:SetText(words)
   end
   local words, shown = 0, {}
-  for _, button in ipairs(pageButtons) do
+  local all = { unpack(pageButtons) }
+  all[#all + 1] = pageButtons.ask
+  for _, button in ipairs(all) do
     if button:IsShown() then
       -- (the titles' font reaches past its own measure: room so no letter is cut)
       local label = button.label
@@ -655,6 +666,11 @@ local function BuildButtons()
       _G.C_Timer.After(0.1, UpdateButtons)
     end },
   }
+  -- (a party member's quest not taken yet, GroupLead.lua: kept apart, not
+  -- one of the numbered ones)
+  actions[#actions + 1] = { "Ask to share", function (offer)
+    if Core.AskShare and offer.from then Core.AskShare(offer.from, offer.questID) end
+  end, ask = true }
   for i, action in ipairs(actions) do
     local button = CreateFrame("Button", nil, bar)
     button:SetHeight(BUTTONS_H)
@@ -679,9 +695,17 @@ local function BuildButtons()
     end
     button:SetScript("OnEnter", button.Paint)
     button:SetScript("OnLeave", button.Paint)
-    button:SetScript("OnClick", function () if selected then action[2](selected) end end)
-    pageButtons[i] = button
+    button:SetScript("OnClick", function ()
+      local offer = book.openDone and book.openDone.offer and book.openDone
+      if action.ask then
+        if offer then action[2](offer) end
+      elseif selected then
+        action[2](selected)
+      end
+    end)
+    if action.ask then pageButtons.ask = button else pageButtons[i] = button end
   end
+  pageButtons.ask:Hide()
   bar:Hide()
 end
 
@@ -2225,7 +2249,7 @@ end
 -- The right page's writing (keep: where it was scrolled stays)
 function FillText(questID, keep, entry)
   -- A quest done: "Completed" stamped on the page (with a thump as it shows)
-  local done = (entry and not entry.diary) or (not entry and C_QuestLog.IsComplete(questID)) and true or false
+  local done = (entry and not entry.diary and not entry.offer) or (not entry and C_QuestLog.IsComplete(questID)) and true or false
   local wasShown = stamp:IsShown()
   stamp:SetShown(done)
   -- (during a page turn, once the page lands; the book opening, once its
@@ -2239,6 +2263,10 @@ function FillText(questID, keep, entry)
   if entry and entry.diary then
     -- (a page of the diary: its day, and where you went)
     kinds, icons, name = entry.sub or "", "", entry.title or ""
+  elseif entry and entry.offer then
+    -- (a party member's quest you haven't taken: who has it, its level)
+    kinds, icons, name = "|cff7a1a0aNot taken yet|r - "..(entry.who or "?").." has it"
+      ..(entry.level and entry.level > 0 and (", level "..entry.level) or ""), "", entry.title or ""
   elseif entry then
     -- (turned in: when, and where)
     local last = (entry.times or 1) > 1 and entry.times.." times, last " or ""
@@ -2258,6 +2286,8 @@ function FillText(questID, keep, entry)
   local description, objectives
   if entry and entry.diary then
     description = entry.text
+  elseif entry and entry.offer then
+    description, objectives = entry.text or entry.waiting, entry.objectives
   elseif entry then
     description, objectives = entry.text or "Turned in before the book kept the quests' text.", entry.objectives
   else
@@ -2397,6 +2427,8 @@ function FillText(questID, keep, entry)
 
 
   textContent:SetHeight(math.max(1, y - GAP))
+  -- (a quest not taken yet: its writing lighter, like a page not yours)
+  textContent:SetAlpha(entry and entry.offer and 0.72 or 1)
   if keep then
     textScroll:SetVerticalScroll(math.min(textScroll:GetVerticalScroll(),
       math.max(0, textContent:GetHeight() - textScroll:GetHeight())))
@@ -2599,6 +2631,36 @@ function Core.ShowQuestList()
   -- (opened on its own: no quest chosen yet, the right page waiting; a
   -- quest opened from the tracker or the map goes through ShowQuestText)
   Select(nil)
+end
+
+---
+-- Opens a party member's quest you haven't taken (GroupLead.lua): { offer,
+-- questID, from, who, title, level, text, objectives, rewards, waiting }.
+-- The same one again closes the book
+function Core.ShowOfferedQuest(entry)
+  if not Core.BookOn() then return end
+  if book and book:IsShown() and not closing and book.openDone
+    and book.openDone.offer and book.openDone.questID == entry.questID then
+    CloseBook()
+    return
+  end
+  local wasShown = book and book:IsShown() and not closing
+  Open()
+  if wasShown then
+    Core.ShowDoneQuest(entry)
+  else
+    -- (the book opening: no page turn sound)
+    book.openDone = nil
+    local Play = Sound
+    Sound = function () end
+    Core.ShowDoneQuest(entry)
+    Sound = Play
+  end
+end
+
+-- Its text came (or not): the page written again, if it's still open
+function Core.OfferedQuestChanged(entry)
+  if book and book:IsShown() and book.openDone == entry then FillText(nil, true, entry) end
 end
 
 ----

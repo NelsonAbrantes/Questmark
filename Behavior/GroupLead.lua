@@ -62,6 +62,8 @@ local events = CreateFrame("Frame")
 local lead -- { questID, title, mapID, x, y, leader (full name), mine }
 local following = {} -- leader -> true (followed) or false (ignored), this session
 local others = {} -- full name -> { [questID] = state }
+local whole = {} -- full name -> true once their whole list came, every part of it
+local filling = {} -- full name -> how many of a whole list came so far
 local sent = {} -- questID -> the state the others were last told
 local ourPoint -- the map marker put for the leader's quest
 local lastLead, lastPlace
@@ -72,6 +74,7 @@ local plan, planDone = {}, 0 -- (yours, the leader)
 local theirPlan -- { ids, done, leader }
 local lastPlan
 local SendPlan -- (below)
+local Advance -- (below: the group plan moved on to the quest to do now)
 local ready = {} -- questID -> true: "everyone is ready" said
 local failed = false -- a message held back (an instance's fight): sent again after it
 local testing = false -- /qm testgroup: two made-up friends, to see how it looks alone
@@ -508,6 +511,13 @@ end
 
 -- "id=state" items in as few messages as fit, the first one headed so
 local function SendItems(head, items)
+  -- (a whole list ends with how many it had, "n=12": a part lost on the
+  -- way, the others know theirs isn't whole. Older versions skip it)
+  if head ~= "Q:" then
+    local count = #items
+    items = { unpack(items) }
+    items[#items + 1] = "n="..count
+  end
   local message = head
   for _, item in ipairs(items) do
     if #message + #item + 1 > 250 then
@@ -721,8 +731,10 @@ end
 -- Empty until someone's list is known.
 local function OnlyMine()
   local list, names = {}, {}
+  -- (only from whole lists: one with a part lost on the way showed quests
+  -- they have as yours alone)
   for name, quests in pairs(others) do
-    if InGroup(name) then names[#names + 1] = quests end
+    if InGroup(name) and whole[name] then names[#names + 1] = quests end
   end
   if #names == 0 then return list end
   for i = 1, C_QuestLog.GetNumQuestLogEntries() do
@@ -783,6 +795,146 @@ end
 function Core.AskShare(name, questID)
   Send("A:"..questID, name)
   _G.UIErrorsFrame:AddMessage("Asked "..Short(name).." to share it", 1, 0.82, 0)
+end
+
+----
+-- A party member's quest you don't have, read in the quest book before
+-- asking for it. Its text, objectives and rewards come from their
+-- Questmark: asked with "R:questID", sent back in pieces
+-- "W:questID:i:n:piece" (an addon message is short). Only what's in their
+-- quest log, and only to the one who asked.
+do
+local SEP, ITEM_SEP, LINE = "\031", ",", "\030" -- (new lines sent as LINE)
+local PIECE = 220
+local WAIT = 4 -- seconds for the text to come before giving up on it
+local offers = {} -- questID -> the book's entry for it
+local coming = {} -- "sender:questID" -> { n, pieces }
+
+-- The game's own few words for a quest (its tooltip): what it asks, while
+-- the rest comes
+local function TooltipWords(questID)
+  local Info = _G.C_TooltipInfo
+  local data = Info and Info.GetHyperlink and select(2, pcall(Info.GetHyperlink, "quest:"..questID..":-1"))
+  if type(data) ~= "table" or not data.lines then return nil end
+  local words = {}
+  for i = 2, #data.lines do
+    local text = data.lines[i].leftText
+    if Core.Readable(text) and text and text ~= "" and text ~= " " then words[#words + 1] = text end
+  end
+  return #words > 0 and table.concat(words, "\n") or nil
+end
+
+local function Items(list)
+  local out = {}
+  for _, item in ipairs(list or {}) do
+    if item.itemID then out[#out + 1] = item.itemID.."*"..(item.amount or 1) end
+  end
+  return table.concat(out, ITEM_SEP)
+end
+
+local function ReadItems(text)
+  local list = {}
+  for id, amount in (text or ""):gmatch("(%d+)%*(%d+)") do
+    list[#list + 1] = { itemID = tonumber(id), amount = tonumber(amount) }
+  end
+  return list
+end
+
+-- Asked for one of ours: its text, objectives and rewards, in pieces
+local function Write(sender, questID)
+  local index = C_QuestLog.GetLogIndexForQuestID(questID)
+  if not index then return end
+  local info = C_QuestLog.GetInfo(index)
+  local text, objectives
+  if Core.BookQuestText then text, objectives = Core.BookQuestText(questID) end
+  local rewards = Core.BookRewards and Core.BookRewards(questID) or {}
+  local all = table.concat({
+    info and info.level or 0, text or "", objectives or "", rewards.xp or 0, rewards.money or 0,
+    Items(rewards.items), Items(rewards.choices),
+  }, SEP):gsub("\r?\n", LINE)
+  -- (cut between letters, never inside one made of several bytes)
+  local pieces, at = {}, 1
+  while at <= #all do
+    local stop = math.min(#all, at + PIECE - 1)
+    while stop < #all and stop > at and all:byte(stop + 1) >= 0x80 and all:byte(stop + 1) < 0xC0 do
+      stop = stop - 1
+    end
+    pieces[#pieces + 1] = all:sub(at, stop)
+    at = stop + 1
+  end
+  local n = #pieces
+  for i, piece in ipairs(pieces) do
+    -- (a little apart: the game holds back a burst of messages)
+    _G.C_Timer.After((i - 1) * 0.2, function ()
+      Send("W:"..questID..":"..i..":"..n..":"..piece, sender)
+    end)
+  end
+end
+
+-- A piece of one we asked for: once all are here, the page written
+local function Read(sender, message)
+  local questID, i, n, piece = message:match("^W:(%d+):(%d+):(%d+):(.*)$")
+  questID, i, n = tonumber(questID), tonumber(i), tonumber(n)
+  local entry = questID and offers[questID]
+  if not (entry and i and n and n > 0 and n < 40 and i >= 1 and i <= n) then return end
+  local key = sender..":"..questID
+  local got = coming[key]
+  if not got or got.n ~= n then
+    got = { n = n, pieces = {}, count = 0 }
+    coming[key] = got
+  end
+  if not got.pieces[i] then
+    got.pieces[i] = piece
+    got.count = got.count + 1
+  end
+  if got.count < n then return end
+  coming[key] = nil
+  local fields = {}
+  local all = table.concat(got.pieces):gsub(LINE, "\n")
+  for field in (all .. SEP):gmatch("(.-)" .. SEP) do fields[#fields + 1] = field end
+  local level, text, objectives = tonumber(fields[1]), fields[2], fields[3]
+  entry.level = level and level > 0 and level or entry.level
+  entry.text = text ~= "" and text or nil
+  entry.objectives = objectives ~= "" and objectives or entry.objectives
+  entry.rewards = {
+    xp = tonumber(fields[4]), money = tonumber(fields[5]),
+    items = ReadItems(fields[6]), choices = ReadItems(fields[7]),
+  }
+  entry.waiting = nil
+  entry.got = true
+  if Core.OfferedQuestChanged then Core.OfferedQuestChanged(entry) end
+end
+
+-- Opens one of theirs in the book, its text asked for (once)
+function Core.ReadOffered(questID, names)
+  if not (Core.ShowOfferedQuest and names and names[1]) then return end
+  local from = names[1]
+  local entry = offers[questID]
+  if not entry or entry.from ~= from then
+    entry = {
+      offer = true, questID = questID, from = from, who = Short(from),
+      title = Title(questID) or ("Quest "..questID),
+      objectives = TooltipWords(questID),
+    }
+    offers[questID] = entry
+  end
+  if not entry.got then
+    entry.waiting = "Asking "..entry.who.." for its text..."
+    Send("R:"..questID, from)
+    _G.C_Timer.After(WAIT, function ()
+      if entry.got then return end
+      entry.waiting = entry.who.."'s Questmark didn't send its text (an older version?)."
+      if Core.OfferedQuestChanged then Core.OfferedQuestChanged(entry) end
+    end)
+  end
+  Core.ShowOfferedQuest(entry)
+end
+
+Core.OfferAsked = function (sender, message)
+  local questID = tonumber(message:sub(3))
+  if questID then Write(sender, questID) end
+end
+Core.OfferPiece = Read
 end
 
 _G.StaticPopupDialogs.QUESTMARK_SHARE = {
@@ -904,6 +1056,8 @@ local function Later(all, head)
     -- says it changed far more often than it does)
     local changed = SendQuests(sendAll, sendHead) or heard
     heard = false
+    -- (the plan's quest finished: on to the next one not finished)
+    Advance()
     SendLead(false)
     SendPlan(false)
     CheckReady()
@@ -927,6 +1081,12 @@ function Core.GuideGroup(questID)
     local already = lead and lead.mine
     lead = { questID = questID, title = Core.Readable(title) and title or ("Quest "..questID), leader = Me(), mine = true }
     SendLead(true)
+    -- (your own navigation too, like the group's: the quest followed, unless
+    -- it already is. Focusing a quest guides the group to it, so no loop)
+    if C_SuperTrack.GetSuperTrackedQuestID and C_SuperTrack.GetSuperTrackedQuestID() ~= questID
+      and C_QuestLog.GetLogIndexForQuestID(questID) and Core.FollowQuest then
+      Core.FollowQuest(questID)
+    end
     -- (said once: then each quest you focus moves the group along)
     if not already then Card(Me(), "You're guiding the group", lead.title) end
     Core.Refresh()
@@ -975,6 +1135,30 @@ local function InPlan(questID)
   end
 end
 
+-- The plan's quest to do now: the first one not finished yet (finished
+-- ones stay in the plan until turned in: people like to do several, then
+-- turn them all in at once). All finished: the first, to turn it in
+local planPick -- a quest of the plan the leader focused: the group goes there first
+local function Current()
+  if planPick and InPlan(planPick) and not C_QuestLog.IsComplete(planPick) then return planPick end
+  planPick = nil
+  for _, id in ipairs(plan) do
+    if not C_QuestLog.IsComplete(id) then return id end
+  end
+  return plan[1]
+end
+
+-- The group guided to the plan's quest to do now, if it changed
+Advance = function ()
+  if #plan == 0 or not Core.CanGuide() then return end
+  local now = Current()
+  if now and now ~= Core.GuidedQuest() then
+    Core.GuideGroup(now)
+    SendPlan(true)
+    Core.Refresh()
+  end
+end
+
 -- The plan as the tracker shows it: { ids, done } (nil: none)
 function Core.GroupPlan()
   if not Together() then return nil end
@@ -993,7 +1177,9 @@ function Core.PlanAdd(questID)
   if not (questID and Core.CanGuide()) or InPlan(questID) then return end
   if #plan == 0 then planDone = 0 end
   table.insert(plan, questID)
-  if #plan == 1 then Core.GuideGroup(questID) end
+  -- (the first one guided to; a later one, if the ones before are finished)
+  local now = Current()
+  if now ~= Core.GuidedQuest() then Core.GuideGroup(now) end
   SendPlan(true)
   Core.Refresh()
 end
@@ -1002,8 +1188,8 @@ function Core.PlanRemove(questID)
   local at = InPlan(questID)
   if not at then return end
   table.remove(plan, at)
-  if at == 1 then
-    if plan[1] then Core.GuideGroup(plan[1]) else Core.GuideGroup(nil) end
+  if questID == Core.GuidedQuest() or #plan == 0 then
+    if plan[1] then Core.GuideGroup(Current()) else Core.GuideGroup(nil) end
   end
   if #plan == 0 then planDone = 0 end
   SendPlan(true)
@@ -1045,8 +1231,8 @@ local function PlanGone(questID)
     if done > 0 then
       Card(nil, "Group plan done!", done.." quest"..(done > 1 and "s" or "").." together", GREEN, READY, 8)
     end
-  elseif at == 1 then
-    Core.GuideGroup(plan[1])
+  elseif Current() ~= Core.GuidedQuest() then
+    Core.GuideGroup(Current())
   end
   SendPlan(true)
   Core.Refresh()
@@ -1310,10 +1496,19 @@ function Core.LeadSection()
         lines[#lines + 1] = {
           -- (the game's "quest to take" mark in place of the dash: it can be
           -- asked for)
-          key = "m"..one.questID, plain = true,
+          key = "m"..one.questID, plain = true, questID = one.questID,
           text = ASK_ICON..(one.title or "...").." |cff999999-|r "..table.concat(names, ", "),
-          onClick = function () Core.AskShare(first, one.questID) end,
-          tip = "Click to ask "..Short(first).." to share it"..(#one.names > 1 and "\n(right click: the others)" or ""),
+          -- (read in the quest book first, with Ask to share there; with
+          -- the book off, asked for at once)
+          onClick = function ()
+            if Core.BookOn and Core.BookOn() and Core.ReadOffered then
+              Core.ReadOffered(one.questID, one.names)
+            else
+              Core.AskShare(first, one.questID)
+            end
+          end,
+          tip = (Core.BookOn and Core.BookOn() and "Click to read it" or ("Click to ask "..Short(first).." to share it"))
+            ..(#one.names > 1 and "\n(right click: the others)" or ""),
         }
       end
       section.entries[#section.entries + 1] = {
@@ -1404,18 +1599,38 @@ end
 ----
 -- Messages
 
+local askedAgain = 0 -- when a list not whole was last asked for again
 local function OnQuests(sender, kind, body)
   local new = others[sender] == nil
-  if kind ~= "Q:" then others[sender] = {} end
+  if kind ~= "Q:" then
+    others[sender] = {}
+    filling[sender], whole[sender] = 0, nil
+  end
   local quests = others[sender] or {}
   others[sender] = quests
+  local count = 0
   for questID, state in body:gmatch("(%d+)=([^,]+)") do
+    count = count + 1
     questID = tonumber(questID)
     -- (only the changes: their objectives just done, that you haven't)
     if kind == "Q:" then
       for _, index in ipairs(JustDone(quests[questID], state)) do Notice(questID, index, sender) end
     end
     if state == "-" then quests[questID] = nil else quests[questID] = state end
+  end
+  -- (a whole list: every part came? If not, asked for again, at most every
+  -- 30 seconds)
+  if filling[sender] then
+    filling[sender] = filling[sender] + count
+    local total = tonumber(body:match("n=(%d+)"))
+    if total then
+      whole[sender] = filling[sender] == total
+      filling[sender] = nil
+      if not whole[sender] and GetTime() - askedAgain > 30 then
+        askedAgain = GetTime()
+        C_Timer.After(2, function () Later(true, "Q?:") end)
+      end
+    end
   end
   -- (the first time someone else has Questmark: what it does, once)
   -- (once per person each session, while not questing together: how to)
@@ -1518,6 +1733,11 @@ local function OnMessage(prefix, message, _, sender)
       return
     end
     _G.StaticPopup_Show("QUESTMARK_SHARE", Short(sender), Title(questID) or ("quest "..questID), questID)
+  elseif head == "R:" then
+    -- (asked for one of ours, to read it in their quest book)
+    Core.OfferAsked(sender, message)
+  elseif head == "W:" then
+    Core.OfferPiece(sender, message)
   elseif head == "N:" then
     local questID = tonumber(message:sub(3))
     Card(sender, Short(sender).." can't share it", questID and Title(questID) or nil, RED)
@@ -1560,6 +1780,7 @@ events:SetScript("OnEvent", function (_, event, ...)
       together = false
       Drop()
       wipe(others)
+      wipe(whole)
       wipe(sent)
       wipe(following)
       members = ""
@@ -1585,7 +1806,7 @@ events:SetScript("OnEvent", function (_, event, ...)
         if plan[1] then
           C_Timer.After(2, function ()
             if plan[1] and Core.CanGuide() then
-              Core.GuideGroup(plan[1])
+              Core.GuideGroup(Current())
               SendPlan(true)
             end
           end)
@@ -1619,10 +1840,16 @@ events:SetScript("OnEvent", function (_, event, ...)
     -- The leader questing together focuses a quest: the group is guided
     -- there (the flag by a quest does the same)
     if Together() and UnitIsGroupLeader("player") then
-      -- (with a plan, the plan leads: focusing another quest doesn't)
-      local questID = #plan == 0 and C_SuperTrack.GetSuperTrackedQuestID and C_SuperTrack.GetSuperTrackedQuestID()
+      -- (with a plan, the plan leads: focusing one of its quests takes the
+      -- group there first; a quest out of it is yours alone)
+      local questID = C_SuperTrack.GetSuperTrackedQuestID and C_SuperTrack.GetSuperTrackedQuestID()
       if questID and questID > 0 and questID ~= Core.GuidedQuest() and C_QuestLog.GetLogIndexForQuestID(questID) then
-        Core.GuideGroup(questID)
+        if #plan == 0 then
+          Core.GuideGroup(questID)
+        elseif InPlan(questID) and not C_QuestLog.IsComplete(questID) then
+          planPick = questID
+          Advance()
+        end
       end
     elseif Core.GroupQuestID() and not lead.mine then
       -- (following, another quest focused, maybe by mistake: a card to go
@@ -1688,6 +1915,7 @@ Core:OnChange(function (key)
       if lead and lead.mine then Send("L:0") end
       Drop()
       wipe(others)
+      wipe(whole)
       wipe(sent)
     elseif IsInGroup() then
       Later(true, "Q?:")
@@ -1779,6 +2007,7 @@ end
 function Core.GroupTest()
   testing = not testing
   wipe(others)
+  wipe(whole)
   Drop()
   if testing then
     local ana, rui = {}, {}

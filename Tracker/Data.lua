@@ -400,27 +400,47 @@ function Core.QuestSection()
   -- (with a plan: "Group plan  2/4", and the quests next under it)
   local plan = groupQuest and Core.GroupPlan and Core.GroupPlan()
   local label
+  local ready = {} -- the plan's other quests, under the one guided to now
   if plan then
-    local total = plan.done + #plan.ids
-    label = total > 1 and ("Group plan  |cff999999"..(plan.done + 1).."/"..total.."|r") or nil
-    local next = {}
-    for i = 2, math.min(#plan.ids, 3) do
-      local id = plan.ids[i]
-      local name = C_QuestLog.GetTitleForQuestID(id)
-      next[#next + 1] = (Readable(name) and name) or ("Quest "..id)
+    local function Finished(id) return C_QuestLog.GetLogIndexForQuestID(id) and C_QuestLog.IsComplete(id) end
+    -- (how many are done: turned in, or finished and waiting to be)
+    local total, finished = plan.done + #plan.ids, 0
+    for _, id in ipairs(plan.ids) do
+      if Finished(id) then finished = finished + 1 end
     end
-    if #plan.ids > 3 then next[#next + 1] = "+"..(#plan.ids - 3) end
-    if #next > 0 then
-      groupQuest.lines = groupQuest.lines or {}
-      table.insert(groupQuest.lines, { key = "plan", plain = true, text = "|cff999999Then: "..table.concat(next, ", ").."|r" })
+    label = total > 1 and ("Group plan  |cff999999"..math.min(total, plan.done + finished).."/"..total.."|r") or nil
+    -- (the plan's other quests, in its order, taken out of their zones: the
+    -- ones still to do with their objectives, then the finished ones, their
+    -- title alone in green, waiting to be turned in)
+    local toDo, done = {}, {}
+    for _, id in ipairs(plan.ids) do
+      if id ~= groupID then
+        local entry
+        for i, quest in ipairs(quests) do
+          if quest.id == id then
+            entry = table.remove(quests, i)
+            break
+          end
+        end
+        entry = entry or QuestEntry(id, 0)
+        if entry and Finished(id) then
+          entry.lines, entry.item, entry.planReady = {}, nil, true
+          done[#done + 1] = entry
+        elseif entry then
+          toDo[#toDo + 1] = entry
+        end
+      end
     end
+    for _, entry in ipairs(toDo) do ready[#ready + 1] = entry end
+    for _, entry in ipairs(done) do ready[#ready + 1] = entry end
   end
   local function Pin(section)
     if not groupQuest then return section end
-    section.count = section.count + 1
+    section.count = section.count + 1 + #ready
     if Collapsed()[GROUP] then
-      table.insert(section.entries, 1, { kind = "collapsedZone", key = "c:"..GROUP, zone = GROUP, label = label, count = 1 })
+      table.insert(section.entries, 1, { kind = "collapsedZone", key = "c:"..GROUP, zone = GROUP, label = label, count = 1 + #ready })
     else
+      for i = #ready, 1, -1 do table.insert(section.entries, 1, ready[i]) end
       table.insert(section.entries, 1, groupQuest)
       table.insert(section.entries, 1, { kind = "zone", key = "z:"..GROUP, zone = GROUP, label = label })
     end
