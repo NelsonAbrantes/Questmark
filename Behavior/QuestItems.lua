@@ -111,7 +111,20 @@ local function Unneeded(bag, slot)
   -- without spaces or marks ("Moon Well" for "Moonwell")
   local name = C_Item.GetItemNameByID(itemID)
   if not (Core.Readable(name) and name) then return nil end
-  return not texts:find((name:lower():gsub("[%s%p]", "")), 1, true)
+  if texts:find((name:lower():gsub("[%s%p]", "")), 1, true) then return false end
+  -- also needed when each of its name's words (but the short ones: "to",
+  -- "of"...) is in the quests' texts, a long word by its start (its last
+  -- two letters may differ): the item "Delivery to Mathias" for "Deliver
+  -- Keryn's package to Master Mathias Shaw"
+  local words = 0
+  for word in name:lower():gmatch("%a+") do
+    if #word >= 4 then
+      words = words + 1
+      local start = #word >= 6 and word:sub(1, #word - 2) or word
+      if not texts:find(start, 1, true) then return true end
+    end
+  end
+  return words == 0
 end
 
 ----

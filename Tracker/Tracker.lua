@@ -279,6 +279,9 @@ local function PlaceZone(entry, y, collapsed)
   Core.SetIcon(label.icon, collapsed and "expand" or "collapse")
   -- (the line only under open zones: the minimized ones are a plain list)
   label.line:SetShown(not collapsed)
+  -- (one screen pixel for the tracker's size now: made for another size,
+  -- the line was under a pixel thick and vanished on some zones)
+  if not collapsed then Core.PixelHeight(label.line, 1) end
   label.text:SetWidth(content:GetWidth() - ZONE_ICON - 8)
   -- (a dungeon or raid: the game's mark for it after its name)
   local name = entry.label or entry.zone
