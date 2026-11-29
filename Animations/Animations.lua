@@ -181,7 +181,8 @@ end
 
 -- The name writes itself: the letters show from left to right, with a soft
 -- edge. Returns how long it takes.
-local function TypeName(block)
+local function TypeName(block, wait)
+  wait = wait or 0
   local text = block.title
   if not text.SetAlphaGradient then return 0 end
   local value = text:GetText()
@@ -191,12 +192,14 @@ local function TypeName(block)
   local entry = block.entry
   text:SetAlphaGradient(0, TYPE_SOFTNESS)
   Run(function (elapsed)
+    -- (after `wait`: the sparks of a quest just taken landing, Dust.lua)
+    elapsed = elapsed - wait
     -- Reused for something else meanwhile: shown as it is
     if elapsed >= duration or block.entry ~= entry then
       text:SetAlphaGradient(length + TYPE_SOFTNESS, 1) -- all shown (the game needs a length of at least 1)
       return true
     end
-    text:SetAlphaGradient(math.floor(elapsed * TYPE_SPEED), TYPE_SOFTNESS)
+    text:SetAlphaGradient(math.max(0, math.floor(elapsed * TYPE_SPEED)), TYPE_SOFTNESS)
     return false
   end)
   return duration
@@ -234,11 +237,14 @@ local function ShowLines(block, delay)
 end
 
 local function QuestAdded(block)
+  -- A quest just taken: sparks fly to it from its window first (Dust.lua,
+  -- aimed before it slides), its name writing itself as they land
+  local wait = Core.AcceptSparks and Core.AcceptSparks(block) or 0
   -- Not while the whole tracker slides in: two slides at once looked jumpy
   if not Core:TrackerSliding() then Slide(block) end
-  local typing = TypeName(block)
+  local typing = TypeName(block, wait)
   -- Objectives start when the name is about half written
-  ShowLines(block, typing * 0.5)
+  ShowLines(block, wait + typing * 0.5)
   if block.poi:IsShown() then Core.RingIcon(block.poi) end
 end
 
@@ -326,19 +332,60 @@ end
 
 ----
 -- A quest turned in: the light passes over its name, then it slides to the
--- right and fades out; `done` gives its frame back
+-- right and fades out; `done` gives its frame back. When its experience or
+-- gold bubbles out of it (Dust.lua), it doesn't slide: its name glows in
+-- their colour and fades where it is, breaking into them.
 
 local LEAVE_SLIDE = 40
+local function NameGlow(block)
+  if block.gftNameGlow then return block.gftNameGlow end
+  local glow = block:CreateTexture(nil, "OVERLAY")
+  glow:SetTexture(Core.ASSETS.."circleSoft")
+  glow:SetBlendMode("ADD")
+  glow:Hide()
+  block.gftNameGlow = glow
+  return glow
+end
+
 function Core.QuestLeaving(block, done)
   PlayGlass(block, block.title, "title")
   local y = block.placedY or 0
   local parent = block:GetParent()
+  local id = block.id
+  local breaking, glow
   Run(function (elapsed)
+    -- (reused for another quest meanwhile: left as it is)
+    if block.id ~= id then
+      if glow then glow:Hide() end
+      done()
+      return true
+    end
+    -- (its bubbles: known once the light has passed)
+    if breaking == nil and elapsed >= 0.3 then
+      breaking = Core.NameBreaking and Core.NameBreaking(id) or false
+      if breaking then
+        glow = NameGlow(block)
+        local title = block.title
+        local wide = math.max(20, math.min(title:GetWidth(), title:GetStringWidth() or 0))
+        glow:ClearAllPoints()
+        glow:SetPoint("LEFT", title, "LEFT", -10, 0)
+        glow:SetSize(wide + 20, title:GetHeight() * 2.2)
+        glow:SetVertexColor(breaking[1], breaking[2], breaking[3])
+        glow:SetAlpha(0)
+        glow:Show()
+      end
+    end
     local k = math.max(0, math.min(1, (elapsed - 0.3) / 0.45))
     block:ClearAllPoints()
-    block:SetPoint("TOPLEFT", parent, "TOPLEFT", LEAVE_SLIDE * Ease(k), -y)
+    if breaking then
+      block:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -y)
+      glow:SetAlpha(0.9 * (k < 0.25 and k / 0.25 or 1))
+    else
+      block:SetPoint("TOPLEFT", parent, "TOPLEFT", LEAVE_SLIDE * Ease(k), -y)
+    end
     block:SetAlpha(1 - Ease(k))
     if k >= 1 then
+      if glow then glow:Hide() end
       done()
       return true
     end

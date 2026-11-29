@@ -28,6 +28,7 @@ local time = time
 -- Core.db.char.atlas[zone mapID] = { quests, first, last }.
 
 local MAX_ZONES = 12 -- zones kept per day (a day of flying around)
+local MAX_TOGETHER = 12 -- quests done together kept by name per day
 
 local events = CreateFrame("Frame")
 local lastMoney -- the gold a moment ago (only what you make is counted)
@@ -147,10 +148,20 @@ end
 
 events:SetScript("OnEvent", function (_, event, ...)
   if event == "QUEST_TURNED_IN" then
-    local _, xp = ...
+    local questID, xp = ...
     local page = Day()
     page.quests = page.quests + 1
     page.xp = page.xp + (tonumber(xp) or 0)
+    -- (one someone in the party had too: done together, GroupLead.lua)
+    local with = Core.TurnedInWith and Core.TurnedInWith(questID) or {}
+    if #with > 0 then
+      page.withQuests = (page.withQuests or 0) + 1
+      page.withTitles = page.withTitles or {}
+      local title = _G.C_QuestLog.GetTitleForQuestID(questID)
+      if Core.Readable(title) and title and #page.withTitles < MAX_TOGETHER then
+        table.insert(page.withTitles, title)
+      end
+    end
     local mapID = ZoneMap(C_Map.GetBestMapForUnit("player"))
     if mapID then
       local atlas = Atlas()
@@ -189,6 +200,14 @@ function Core.DiaryDungeon(run)
     name = run.name, seconds = run.finished - run.start, record = run.newRecord and true or nil,
     best = run.best,
   })
+end
+
+---
+-- The whole party turned in the same quest (GroupLead.lua): its name
+function Core.DiaryAllTogether(title)
+  local page = Day()
+  page.allTogether = page.allTogether or {}
+  if #page.allTogether < MAX_TOGETHER then table.insert(page.allTogether, title) end
 end
 
 -- A run counted as done too early (Dungeon.lua, Unfinish): out of the day again
@@ -243,7 +262,7 @@ function Core.DiaryPage(key)
   local isDay = #key == 10
   -- Everything of the days it has
   local sum = { quests = 0, xp = 0, money = 0, minutes = 0, deaths = 0, levels = {}, zones = {}, newZones = {},
-    dungeons = {}, days = 0, written = false }
+    dungeons = {}, days = 0, written = false, with = {}, withQuests = 0, withTitles = {}, allTogether = {} }
   local busiest, busiestDay = 0, nil
   local days = {}
   for day in pairs(diary) do
@@ -261,6 +280,13 @@ function Core.DiaryPage(key)
       end
     end
     if (page.quests or 0) > busiest then busiest, busiestDay = page.quests, day end
+    -- (who you quested with, and what you did together)
+    for name, minutes in pairs(page.with or {}) do sum.with[name] = (sum.with[name] or 0) + minutes end
+    sum.withQuests = sum.withQuests + (page.withQuests or 0)
+    for _, title in ipairs(page.withTitles or {}) do
+      if not Has(sum.withTitles, title) then table.insert(sum.withTitles, title) end
+    end
+    for _, title in ipairs(page.allTogether or {}) do table.insert(sum.allTogether, title) end
   end
   -- (before the diary: the history's quests of then)
   local history = HistoryOf(key)
@@ -292,6 +318,31 @@ function Core.DiaryPage(key)
         or line.." The last ones: "..Join(names).."."
     end
     say[#say + 1] = line
+  end
+  -- Who you quested with (the longest first), and what you did together
+  local friends = {}
+  for name, minutes in pairs(sum.with) do friends[#friends + 1] = { name = name, minutes = minutes } end
+  table.sort(friends, function (a, b) return a.minutes > b.minutes end)
+  if #friends > 0 then
+    local names = {}
+    for i = 1, math.min(4, #friends) do
+      names[i] = friends[i].name.." ("..Duration(friends[i].minutes * 60)..")"
+    end
+    if #friends > 4 then names[#names + 1] = Plural(#friends - 4, "other") end
+    say[#say + 1] = "You quested with "..Join(names).."."
+  end
+  if sum.withQuests > 0 then
+    local line = "Together you turned in "..Plural(sum.withQuests, "quest")
+    if #sum.withTitles > 0 then
+      line = line..(sum.withQuests > math.min(3, #sum.withTitles) and ", among them " or ": ")
+        ..Join({ unpack(sum.withTitles, 1, math.min(3, #sum.withTitles)) })
+    end
+    say[#say + 1] = line.."."
+  end
+  if #sum.allTogether == 1 then
+    say[#say + 1] = "The whole group turned in "..sum.allTogether[1].." at the same time."
+  elseif #sum.allTogether > 1 then
+    say[#say + 1] = Plural(#sum.allTogether, "time").." the whole group turned in a quest at the same time."
   end
   if #sum.levels == 1 then
     say[#say + 1] = "You reached level "..sum.levels[1].."."
@@ -360,6 +411,12 @@ Core:OnChange(function (key)
     ticker = C_Timer.NewTicker(60, function ()
       local page = Day()
       page.minutes = page.minutes + 1
+      -- (and with whom: a minute for each one in the party)
+      local party = Core.PartyNames and Core.PartyNames() or {}
+      if #party > 0 then
+        page.with = page.with or {}
+        for _, name in ipairs(party) do page.with[name] = (page.with[name] or 0) + 1 end
+      end
     end)
   end
 end)

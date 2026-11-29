@@ -2288,6 +2288,11 @@ function FillText(questID, keep, entry)
     description = entry.text
   elseif entry and entry.offer then
     description, objectives = entry.text or entry.waiting, entry.objectives
+    -- (one you can't take yet: what comes first, GroupLead.lua)
+    local needs = Core.QuestNeedsWords and Core.QuestNeedsWords(entry.questID)
+    if needs then
+      objectives = "|cff9a1a0aYou can't take it yet: "..needs.."|r"..(objectives and ("\n\n"..objectives) or "")
+    end
   elseif entry then
     description, objectives = entry.text or "Turned in before the book kept the quests' text.", entry.objectives
   else

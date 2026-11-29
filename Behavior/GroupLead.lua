@@ -48,6 +48,8 @@ local wipe = wipe
 --   L:questID:mapID:x:y:title  the leader's quest (L:0: no more)
 --   T:questID:mapID:x:y:title  the leader took a quest here
 --   A:questID  (whispered) can you share it?    N:questID  it can't be shared
+--   M:mapID:x:y  a ping on the map (Alt + click): come here
+--   C:questID:earlier:level  I can't take that quest yet
 
 local PREFIX = "Questmark"
 local GAP = 2 -- seconds: changes close together go in one message
@@ -1254,6 +1256,8 @@ local function OnPlan(sender, message)
     end
   else
     theirPlan = { ids = ids, done = tonumber(done) or 0, leader = sender }
+    -- (the plan's quests you can't take yet: said, once each)
+    for _, id in ipairs(ids) do Core.CheckChain(id) end
   end
   Core.Refresh()
 end
@@ -1493,11 +1497,14 @@ function Core.LeadSection()
         local names = {}
         for _, name in ipairs(one.names) do names[#names + 1] = Colored(name) end
         local first = one.names[1]
+        -- (one you can't take yet: an earlier quest of its chain, or your level)
+        local needs = Core.QuestNeedsWords(one.questID)
         lines[#lines + 1] = {
           -- (the game's "quest to take" mark in place of the dash: it can be
           -- asked for)
           key = "m"..one.questID, plain = true, questID = one.questID,
-          text = ASK_ICON..(one.title or "...").." |cff999999-|r "..table.concat(names, ", "),
+          text = ASK_ICON..(one.title or "...").." |cff999999-|r "..table.concat(names, ", ")
+            ..(needs and " |cffff6050(not yet)|r" or ""),
           -- (read in the quest book first, with Ask to share there; with
           -- the book off, asked for at once)
           onClick = function ()
@@ -1507,7 +1514,8 @@ function Core.LeadSection()
               Core.AskShare(first, one.questID)
             end
           end,
-          tip = (Core.BookOn and Core.BookOn() and "Click to read it" or ("Click to ask "..Short(first).." to share it"))
+          tip = (needs and ("|cffff6050You can't take it yet: "..needs.."|r\n") or "")
+            ..(Core.BookOn and Core.BookOn() and "Click to read it" or ("Click to ask "..Short(first).." to share it"))
             ..(#one.names > 1 and "\n(right click: the others)" or ""),
         }
       end
@@ -1597,6 +1605,290 @@ function Core.LeadMenu(root, entry)
 end
 
 ----
+-- Turned in together: the diary counts the quests you turned in that
+-- someone in the party had too; the whole party turning in the same quest
+-- (each with Questmark, within 10 minutes) gets a little celebration
+
+local turned = {} -- questID -> { full name -> when they turned it in }
+local myTurnIns = {} -- questID -> when you turned it in
+local cheered = {} -- questID -> true: celebrated
+local CHEER_WITHIN = 600
+
+local function CheckAllTurnedIn(questID)
+  if cheered[questID] or not Party() then return end
+  local mine = myTurnIns[questID]
+  if not mine or GetTime() - mine > CHEER_WITHIN then return end
+  local count = _G.GetNumSubgroupMembers()
+  if count == 0 then return end
+  for i = 1, count do
+    local full = FullName("party"..i)
+    local when = full and turned[questID] and turned[questID][full]
+    if not when or GetTime() - when > CHEER_WITHIN then return end
+  end
+  cheered[questID] = true
+  local title = Title(questID) or ("Quest "..questID)
+  Card(nil, "Turned in together!", title, GREEN, READY, 8)
+  if _G.SOUNDKIT and _G.SOUNDKIT.UI_QUEST_ROLLING_FORWARD_01 then
+    pcall(_G.PlaySound, _G.SOUNDKIT.UI_QUEST_ROLLING_FORWARD_01)
+  end
+  if Core.DiaryAllTogether then Core.DiaryAllTogether(title) end
+end
+
+---
+-- The party members who had a quest too (short names), for the diary
+function Core.TurnedInWith(questID)
+  local list = {}
+  if not (Party() and questID) then return list end
+  for name, quests in pairs(others) do
+    local state = quests[questID]
+    if state and state ~= "-" and InGroup(name) and name ~= Me() then list[#list + 1] = Short(name) end
+  end
+  return list
+end
+
+---
+-- Who's in the party now (short names; not a raid), for the diary
+function Core.PartyNames()
+  local list = {}
+  if not IsInGroup() or IsInRaid() then return list end
+  for i = 1, 4 do
+    local unit = "party"..i
+    if _G.UnitExists(unit) and _G.UnitIsConnected(unit) then
+      local name = _G.UnitName(unit)
+      if Core.Readable(name) and name and name ~= "" then list[#list + 1] = name end
+    end
+  end
+  return list
+end
+
+----
+-- Quest chains: a quest you can't take yet, an earlier one of its chain not
+-- done (from Questie's quest data: nothing known without Questie), or your
+-- level too low. The group going to a quest you don't have: said to you,
+-- and to the others ("C:questID:earlier quest:level")
+
+local questieDB -- Questie's database, once looked for (false: none)
+local function QuestieQuery(questID, key)
+  if questieDB == nil then
+    questieDB = false
+    local Loader = _G.QuestieLoader
+    if Loader and Loader.ImportModule then
+      local ok, module = pcall(Loader.ImportModule, Loader, "QuestieDB")
+      if ok and type(module) == "table" and module.QueryQuestSingle then questieDB = module end
+    end
+  end
+  if not questieDB then return nil end
+  local ok, value = pcall(questieDB.QueryQuestSingle, questID, key)
+  return ok and value or nil
+end
+
+local function Finished(questID)
+  return C_QuestLog.IsQuestFlaggedCompleted and C_QuestLog.IsQuestFlaggedCompleted(questID) or false
+end
+
+-- (done, or another quest done that takes its place: the chain's other way)
+local function FinishedOrInstead(questID)
+  if Finished(questID) then return true end
+  local instead = QuestieQuery(questID, "exclusiveTo")
+  for _, id in ipairs(type(instead) == "table" and instead or {}) do
+    if Finished(id) then return true end
+  end
+  return false
+end
+
+---
+-- What you need before taking a quest: the earlier quest's ID, or nil and
+-- the level it asks for; nil: nothing (or not known)
+function Core.QuestNeeds(questID)
+  if not questID or C_QuestLog.GetLogIndexForQuestID(questID) or Finished(questID) then return nil end
+  local all = QuestieQuery(questID, "preQuestGroup")
+  for _, id in ipairs(type(all) == "table" and all or {}) do
+    if id < 0 then
+      if not Finished(-id) then return -id end
+    elseif not FinishedOrInstead(id) then
+      return id
+    end
+  end
+  local any = QuestieQuery(questID, "preQuestSingle")
+  if type(any) == "table" and #any > 0 then
+    local one = false
+    for _, id in ipairs(any) do
+      if Finished(id) then one = true break end
+    end
+    if not one then return any[1] end
+  end
+  local level = QuestieQuery(questID, "requiredLevel")
+  if type(level) == "number" and level > (_G.UnitLevel("player") or 0) then return nil, level end
+  return nil
+end
+
+-- "Do The Escape first", "Finish ... first", "Needs level 30"
+local function NeedsWords(before, level)
+  if before and before > 0 then
+    local title = Title(before) or QuestieQuery(before, "name") or ("quest "..before)
+    return (C_QuestLog.GetLogIndexForQuestID(before) and "Finish " or "Do ")..title.." first"
+  elseif level and level > 0 then
+    return "Needs level "..level
+  end
+  return nil
+end
+
+---
+-- The words for a quest you can't take yet, or nil
+function Core.QuestNeedsWords(questID)
+  return NeedsWords(Core.QuestNeeds(questID))
+end
+
+local chainTold = {} -- questID (yours) or "name:questID" (theirs) -> true: said
+---
+-- The group goes to a quest (guided, or in the plan): if you can't take it
+-- yet, said once to you and to the others
+function Core.CheckChain(questID)
+  if not (Together() and questID) or chainTold[questID] then return end
+  local before, level = Core.QuestNeeds(questID)
+  local words = NeedsWords(before, level)
+  if not words then return end
+  chainTold[questID] = true
+  Card(Me(), "You can't take it yet", (Title(questID) or ("Quest "..questID)).."\n|cffffffff"..words.."|r", RED, nil, 10)
+  Send("C:"..questID..":"..(before or 0)..":"..(level or 0))
+end
+
+local function OnChain(sender, message)
+  if not Together() then return end
+  local questID, before, level = message:match("^C:(%d+):(%d+):(%d+)")
+  questID = tonumber(questID)
+  local key = questID and sender..":"..questID
+  if not key or chainTold[key] then return end
+  chainTold[key] = true
+  local words = NeedsWords(tonumber(before), tonumber(level)) or "An earlier quest first"
+  Card(sender, Short(sender).." can't take it yet", (Title(questID) or ("Quest "..questID)).."\n|cffffffff"..words.."|r", RED, nil, 10)
+end
+
+----
+-- A ping on the map: Alt + click on the world map shows your face there on
+-- the party's maps for a minute ("come here"), with a card (clicked, your
+-- navigation leads there). "M:mapID:x:y"
+
+local PING_HOLD = 60 -- seconds a ping stays on the map
+local pings = {} -- full name -> { mapID, x, y, at }
+local pingFaces = {} -- full name -> its face on the map
+local lastPingFrom = {} -- full name -> when they last pinged (a burst: one)
+
+-- A ping's place on another map (a zone's ping on its continent...)
+local function PingOn(ping, mapID)
+  if ping.mapID == mapID then return ping.x, ping.y end
+  if not (C_Map.GetWorldPosFromMapPos and C_Map.GetMapPosFromWorldPos and _G.CreateVector2D) then return nil end
+  local ok, continent, world = pcall(C_Map.GetWorldPosFromMapPos, ping.mapID, _G.CreateVector2D(ping.x, ping.y))
+  if not (ok and continent and world) then return nil end
+  local found, position = pcall(C_Map.GetMapPosFromWorldPos, continent, world, mapID)
+  if not (found and position) then return nil end
+  local x, y = position:GetXY()
+  if x and y and x >= 0 and x <= 1 and y >= 0 and y <= 1 then return x, y end
+  return nil
+end
+
+local function ShowPings()
+  local map = _G.WorldMapFrame
+  local canvas = map and map.GetCanvas and map:GetCanvas()
+  local mapID = map and map.GetMapID and map:GetMapID()
+  for full, face in pairs(pingFaces) do
+    local ping = pings[full]
+    local x, y
+    if ping and GetTime() - ping.at < PING_HOLD and canvas and mapID and map:IsShown() then x, y = PingOn(ping, mapID) end
+    if x then
+      local size = math.max(16, canvas:GetWidth() * 0.03)
+      Portrait(face, full, size)
+      face:ClearAllPoints()
+      face:SetPoint("CENTER", canvas, "TOPLEFT", x * canvas:GetWidth(), -y * canvas:GetHeight())
+      face:Show()
+      if not face.pulse:IsPlaying() then face.pulse:Play() end
+    else
+      face:Hide()
+      face.pulse:Stop()
+      if not ping or GetTime() - ping.at >= PING_HOLD then pings[full] = nil end
+    end
+  end
+end
+
+local function PingFace(full)
+  local face = pingFaces[full]
+  if face then return face end
+  local canvas = _G.WorldMapFrame:GetCanvas()
+  face = NewFace(canvas)
+  face:SetFrameLevel(canvas:GetFrameLevel() + 3000)
+  face.back:Hide()
+  face.bar:Hide()
+  face.check:Hide()
+  face:SetScript("OnEnter", function (self)
+    local tooltip = _G.GameTooltip
+    tooltip:SetOwner(self, "ANCHOR_RIGHT")
+    tooltip:SetText(Colored(full))
+    tooltip:AddLine(full == Me() and "Your ping" or "Pinged here: come here", 1, 1, 1)
+    tooltip:Show()
+  end)
+  -- (a soft beat, so it's seen on a busy map)
+  face.pulse = face:CreateAnimationGroup()
+  face.pulse:SetLooping("BOUNCE")
+  local grow = face.pulse:CreateAnimation("Scale")
+  grow:SetScale(1.25, 1.25)
+  grow:SetDuration(0.6)
+  grow:SetSmoothing("IN_OUT")
+  pingFaces[full] = face
+  return face
+end
+
+local function Ping(full, mapID, x, y)
+  if not (_G.WorldMapFrame and _G.WorldMapFrame.GetCanvas) then return end
+  pings[full] = { mapID = mapID, x = x, y = y, at = GetTime() }
+  PingFace(full)
+  ShowPings()
+  C_Timer.After(PING_HOLD + 0.1, ShowPings)
+end
+
+local function SendPing()
+  local map = _G.WorldMapFrame
+  if not (Party() and map and map.GetNormalizedCursorPosition and map.GetMapID) then return end
+  if GetTime() - (lastPingFrom[Me()] or 0) < 2 then return end
+  lastPingFrom[Me()] = GetTime()
+  local x, y = map:GetNormalizedCursorPosition()
+  local mapID = map:GetMapID()
+  if not (mapID and x and y and x >= 0 and x <= 1 and y >= 0 and y <= 1) then return end
+  Send(("M:%d:%.4f:%.4f"):format(mapID, x, y))
+  Ping(Me(), mapID, x, y)
+  if _G.SOUNDKIT and _G.SOUNDKIT.MAP_PING then pcall(_G.PlaySound, _G.SOUNDKIT.MAP_PING) end
+end
+
+local function OnPing(sender, message)
+  if not Party() then return end
+  local mapID, x, y = message:match("^M:(%d+):([%d%.]+):([%d%.]+)")
+  mapID, x, y = tonumber(mapID), tonumber(x), tonumber(y)
+  if not (mapID and x and y) or GetTime() - (lastPingFrom[sender] or 0) < 2 then return end
+  lastPingFrom[sender] = GetTime()
+  Ping(sender, mapID, x, y)
+  if _G.SOUNDKIT and _G.SOUNDKIT.MAP_PING then pcall(_G.PlaySound, _G.SOUNDKIT.MAP_PING) end
+  local info = C_Map.GetMapInfo(mapID)
+  local where = info and Core.Readable(info.name) and info.name or "the map"
+  Card(sender, Short(sender).." pinged "..where, "|cffffffffClick to go there|r", nil, nil, 10, function ()
+    if Point(mapID, x, y) and C_SuperTrack.SetSuperTrackedUserWaypoint then
+      C_SuperTrack.SetSuperTrackedUserWaypoint(true)
+    end
+  end)
+end
+
+-- (the world map: Alt + left click pings; its faces follow its zone)
+local pingHooked = false
+local function HookPingMap()
+  local map = _G.WorldMapFrame
+  if pingHooked or not (map and map.ScrollContainer) then return end
+  pingHooked = true
+  map.ScrollContainer:HookScript("OnMouseUp", function (_, button)
+    if button == "LeftButton" and _G.IsAltKeyDown() then SendPing() end
+  end)
+  map:HookScript("OnShow", ShowPings)
+  if map.OnMapChanged then _G.hooksecurefunc(map, "OnMapChanged", ShowPings) end
+end
+
+----
 -- Messages
 
 local askedAgain = 0 -- when a list not whole was last asked for again
@@ -1617,6 +1909,12 @@ local function OnQuests(sender, kind, body)
       for _, index in ipairs(JustDone(quests[questID], state)) do Notice(questID, index, sender) end
     end
     if state == "-" then quests[questID] = nil else quests[questID] = state end
+    -- (turned in: maybe by the whole party now)
+    if state == "t" and kind == "Q:" then
+      turned[questID] = turned[questID] or {}
+      turned[questID][sender] = GetTime()
+      CheckAllTurnedIn(questID)
+    end
   end
   -- (a whole list: every part came? If not, asked for again, at most every
   -- 30 seconds)
@@ -1666,6 +1964,8 @@ local function OnLead(sender, message)
   elseif following[sender] == nil and changed then
     _G.StaticPopup_Show("QUESTMARK_GUIDE", Short(sender), lead.title, sender)
   end
+  -- (a quest you can't take yet: said)
+  if changed then Core.CheckChain(questID) end
   Core.Refresh()
 end
 
@@ -1741,6 +2041,10 @@ local function OnMessage(prefix, message, _, sender)
   elseif head == "N:" then
     local questID = tonumber(message:sub(3))
     Card(sender, Short(sender).." can't share it", questID and Title(questID) or nil, RED)
+  elseif head == "M:" then
+    OnPing(sender, message)
+  elseif head == "C:" then
+    OnChain(sender, message)
   end
 end
 
@@ -1870,6 +2174,10 @@ events:SetScript("OnEvent", function (_, event, ...)
     TurningIn(event)
   elseif IsInGroup() then
     local questID = ...
+    if event == "QUEST_TURNED_IN" and questID then
+      myTurnIns[questID] = GetTime()
+      C_Timer.After(1, function () CheckAllTurnedIn(questID) end)
+    end
     if questID and InPlan(questID) and (event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED") then
       -- (once, a moment later: both come for a quest turned in)
       C_Timer.After(0.5, function ()
@@ -1903,6 +2211,7 @@ Core:OnChange(function (key)
   if key == "enable" then
     if not (Core.trackerOn and C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) then return end
     C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
+    HookPingMap()
     for _, event in ipairs({
       "CHAT_MSG_ADDON", "GROUP_ROSTER_UPDATE", "PARTY_LEADER_CHANGED", "PLAYER_ENTERING_WORLD",
       "PLAYER_REGEN_ENABLED", "QUEST_LOG_UPDATE", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN",
