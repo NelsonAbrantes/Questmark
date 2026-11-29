@@ -2,6 +2,23 @@
 
 Versions are named `X.Y.Z`: `0.x` while in beta.
 
+## 0.6.0 (beta)
+
+**New: Quest together**
+- The diary tells who you quested with and what you turned in together.
+- A cheer when the whole group turns in a quest.
+- Alt+click on the map shows the group where to go.
+- A warning when a quest can't be taken yet (earlier quest or level).
+- Quests you don't have open in the quest book as "Not taken yet", with Ask to share.
+
+**New: Animations**
+- Turning in a quest: its name turns into experience bubbles that fly into your bar, or gold coins into your bags.
+- Accepting a quest: sparks fly from its window to the tracker.
+
+**Fixes**
+- Zone lines no longer vanish when the tracker's size changes.
+- Fewer wrong quest item marks.
+
 ## 0.5.0 (beta)
 
 **New: Group rolls**
