@@ -2,6 +2,15 @@
 
 Versions are named `X.Y.Z`: `0.x` while in beta.
 
+## 0.6.1 (beta)
+
+**New**
+- Choose the turn-in animation: bubbles, reward rising, or off.
+- Choose the accept animation: sparks, glow, or off.
+
+**Fixes**
+- Lower Blackrock Spire no longer shows as Upper.
+
 ## 0.6.0 (beta)
 
 **New: Quest together**
