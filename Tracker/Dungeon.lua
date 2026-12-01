@@ -1340,7 +1340,8 @@ local OWN_DOORS = {
 }
 
 local function LookForWing(run)
-  if not run or not run.id or JournalDungeon(run.name) then return end
+  -- (a side guessed by its door only: still looked for, to be sure)
+  if not run or not run.id or (JournalDungeon(run.name) and not run.wingByDoor) then return end
   local journal = _G.ForeverDungeonJournal_NS
   if type(journal) ~= "table" then journal = {} end
   local groups = type(journal.RunLogWingGroups) == "table" and journal.RunLogWingGroups or OWN_WINGS
@@ -1349,7 +1350,7 @@ local function LookForWing(run)
   if type(wings) ~= "table" then return end
   -- (known already: without the journal addon its name says it)
   for _, wing in ipairs(wings) do
-    if run.name == wing then return end
+    if run.name == wing and not run.wingByDoor then return end
   end
   -- The doors learned: the side found, the door you came in by is
   -- remembered for it (for every character); a door two sides were
@@ -1360,8 +1361,18 @@ local function LookForWing(run)
   local function Near(a, b)
     return a.c == b.c and (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 < DOOR_NEAR * DOOR_NEAR
   end
-  local function Found(wing)
-    run.name = wing
+  -- A door learned is only a guess: two sides can share one (Blackrock
+  -- Spire's Lower and Upper), learned as one side the first time. The side
+  -- is still looked for by its bosses and creatures; told otherwise, the
+  -- side changes and the door is told nothing (below)
+  local function Found(wing, byDoor)
+    if byDoor then
+      run.name, run.wingByDoor = wing, true
+      UpdateInside()
+      Core.Refresh()
+      return
+    end
+    run.name, run.wingByDoor = wing, nil
     local door = run.door
     if door then
       local known
@@ -1385,7 +1396,7 @@ local function LookForWing(run)
     run.doorTried = true
     for _, one in ipairs(doors) do
       if one.wing and Near(one, run.door) then
-        Found(one.wing)
+        Found(one.wing, true)
         return
       end
     end

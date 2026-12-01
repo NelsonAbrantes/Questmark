@@ -146,6 +146,8 @@ Core.defaults = {
     completedObjectives = "dim", -- finished objectives: show or dim
     glassBars = true,         -- progress bars in the title color (off: the game's green)
     sectionAnimation = "glass", -- animations: glass or off
+    turnInEffect = "bubbles", -- a quest turned in: bubbles (XP, gold coins), rise (the reward's amount rising) or off
+    acceptEffect = "sparks",  -- a quest accepted: sparks (from its window), glow (its name lights up) or off
 
     -- Parts (each can be turned off)
     useTracker = true,        -- the tracker in place of the game's (changes need a reload)
