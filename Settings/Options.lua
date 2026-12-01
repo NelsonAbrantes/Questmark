@@ -218,7 +218,17 @@ local function Build()
   Dropdown(category, "sectionAnimation", "Animations", {
     { "glass", "All" },
     { "off", "Off" },
-  }, "All: titles lighting up, objective progress, the pulsing \"?\", new quests sliding in and writing their name, abandoned quests turning to dust... Off: no animations")
+  }, "All: titles lighting up, objective progress, the pulsing \"?\", new quests sliding in and writing their name, abandoned quests turning to dust, and the effects below... Off: no animations at all")
+  Dropdown(category, "turnInEffect", "Turning in a quest", {
+    { "bubbles", "Bubbles" },
+    { "rise", "Reward rising" },
+    { "off", "Off" },
+  }, "Bubbles: the quest's name turns into experience bubbles that fly into your bar, or gold coins into your bags. Reward rising: what it gave (\"+480 XP\", the gold) rises from its name and fades. Off: none")
+  Dropdown(category, "acceptEffect", "Accepting a quest", {
+    { "sparks", "Sparks" },
+    { "glow", "Glow" },
+    { "off", "Off" },
+  }, "Sparks: sparks fly from the quest's window to the tracker. Glow: the quest's name lights up softly as it comes in. Off: none")
 
   Header(layout, "Background")
   Dropdown(category, "backgroundStyle", "Background style", {

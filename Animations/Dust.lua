@@ -714,6 +714,111 @@ local function Bubbles(questID, xp, gold, x0, y0, span, since)
 end
 
 ----
+-- Reward rising (Turning in a quest: Reward rising): what the quest gave,
+-- "+480 XP" or the gold, rises a little from its name and fades. And the
+-- Glow of a quest just accepted (below) runs here too.
+
+local RISE_TIME = 1.6
+local RISE_HEIGHT = 20
+local XP_TEXT = { 0.78, 0.66, 1 }
+local risers, spareRisers = {}, {}
+local riseDriver = CreateFrame("Frame")
+riseDriver:Hide()
+riseDriver:SetScript("OnUpdate", function ()
+  local now = GetTime()
+  for i = #risers, 1, -1 do
+    local one = risers[i]
+    local t = now - one.start
+    local k = math.min(1, math.max(0, t / one.time))
+    local done = k >= 1 or (one.block and one.block.id ~= one.id)
+    if done then
+      one.region:Hide()
+      table.remove(risers, i)
+      if one.spare then table.insert(spareRisers, one) end
+    elseif t >= 0 then
+      local fadeIn = math.min(1, t / 0.2)
+      local fadeOut = k > 0.55 and (1 - k) / 0.45 or 1
+      if one.text then
+        local rise = RISE_HEIGHT * (1 - (1 - k) * (1 - k))
+        one.region:ClearAllPoints()
+        one.region:SetPoint(one.point, _G.UIParent, "BOTTOMLEFT", one.x, one.y + rise)
+        one.region:SetAlpha(fadeIn * fadeOut)
+      else
+        one.region:SetAlpha(one.peak * fadeIn * fadeOut)
+      end
+      one.region:Show()
+    end
+  end
+  if #risers == 0 then riseDriver:Hide() end
+end)
+
+local function Rise(text, x, y, color, point)
+  local one = table.remove(spareRisers)
+  if not one then
+    local region = sky:CreateFontString(nil, "OVERLAY")
+    region:SetFontObject(_G.GameFontNormalLarge)
+    local font, size = region:GetFont()
+    if font then region:SetFont(font, size, "OUTLINE") end
+    region:SetShadowOffset(1, -1)
+    region:SetShadowColor(0, 0, 0, 0.9)
+    one = { region = region, text = true, spare = true }
+  end
+  one.region:SetText(text)
+  one.region:SetTextColor(color[1], color[2], color[3])
+  -- (kept on the screen: a long name near its right edge)
+  if point == "LEFT" then
+    local room = _G.UIParent:GetWidth() - (one.region:GetStringWidth() or 0) - 12
+    if x > room then x = room end
+  end
+  one.region:SetAlpha(0)
+  one.x, one.y, one.point = x, y, point
+  one.start, one.time = GetTime() + 0.1, RISE_TIME
+  one.block, one.id = nil, nil
+  risers[#risers + 1] = one
+  riseDriver:Show()
+end
+
+local function XPText(xp)
+  local amount = math.floor(xp + 0.5)
+  local shown = _G.BreakUpLargeNumbers and _G.BreakUpLargeNumbers(amount) or tostring(amount)
+  return "+"..shown.." XP"
+end
+
+-- (the game's coin icons, the parts that are 0 left out: "+1 (gold) 25 (copper)")
+local COINS = {
+  { 10000, "Interface\\MoneyFrame\\UI-GoldIcon" },
+  { 100, "Interface\\MoneyFrame\\UI-SilverIcon" },
+  { 1, "Interface\\MoneyFrame\\UI-CopperIcon" },
+}
+local function GoldText(copper)
+  local parts, left = {}, math.floor(copper)
+  for _, coin in ipairs(COINS) do
+    local amount = math.floor(left / coin[1])
+    left = left - amount * coin[1]
+    if amount > 0 then parts[#parts + 1] = amount.."|T"..coin[2]..":0:0:2:0|t" end
+  end
+  return "+"..table.concat(parts, " ")
+end
+
+-- A quest's reward, shown the way the options say (Turning in a quest)
+local function Reward(questID, xp, gold, x0, y0, span, since)
+  local effect = Core.db.profile.turnInEffect or "bubbles"
+  if effect == "off" then return end
+  if effect == "rise" then
+    local text, color = gold and GoldText(gold) or XPText(xp), gold and GOLD_COLOR or XP_TEXT
+    if span then
+      -- (just right of the name, so the titles above stay readable)
+      Rise(text, span.right + 8, span.y, color, "LEFT")
+    else
+      if not x0 then x0, y0 = Source(questID) end
+      Rise(text, x0, y0, color, "CENTER")
+    end
+    return
+  end
+  Bubbles(questID, xp, gold, x0, y0, span, since)
+end
+
+----
 -- Accepting a quest: a few small sparks leave the quest's window the moment
 -- "Accept" is clicked and fly toward the tracker; once the quest shows up
 -- there they bend to its name, which writes itself as they land
@@ -724,6 +829,7 @@ local SPARK_COLOR = { 0.72, 0.86, 1 }
 local SPARK_TIME = 0.6
 local SPARK_STAGGER = 0.12
 local flying = {}     -- [questID] = { orbs, at }: sparks on their way to it
+local glowing = {}    -- [questID] = when: its name to light up as it comes in (Glow)
 local lastSparks = 0
 
 -- Where a new quest will most likely show: near the top of the tracker
@@ -821,8 +927,13 @@ local function OnAccept()
   local now = _G.GetQuestID and _G.GetQuestID()
   if now and Readable(now) and now > 0 and now ~= offer.id then return end
   local questID, x0, y0 = offer.id, offer.x, offer.y
-  local x1, y1 = TrackerPoint()
-  Sparks(questID, x0, y0, x1, y1)
+  local effect = Core.db.profile.acceptEffect or "sparks"
+  if effect == "glow" then
+    glowing[questID] = GetTime()
+  elseif effect == "sparks" then
+    local x1, y1 = TrackerPoint()
+    Sparks(questID, x0, y0, x1, y1)
+  end
 end
 if _G.AcceptQuest then _G.hooksecurefunc("AcceptQuest", function ()
   local ok, problem = pcall(OnAccept)
@@ -831,8 +942,48 @@ end) end
 
 -- The quest showed up in the tracker: its sparks bend to its name. Returns
 -- how long until the first one lands (0: none on their way).
+local function GlowName(block)
+  local title = block.title
+  if not title then return end
+  local glow = block.gftAcceptGlow
+  if not glow then
+    glow = block:CreateTexture(nil, "OVERLAY")
+    glow:SetTexture(Core.ASSETS.."softBackground")
+    glow:SetBlendMode("ADD")
+    block.gftAcceptGlow = glow
+  end
+  local written = title:GetStringWidth() or 0
+  local wide = math.max(40, math.min(title:GetWidth(), Readable(written) and written or 0))
+  glow:ClearAllPoints()
+  glow:SetPoint("LEFT", title, "LEFT", -14, 0)
+  glow:SetSize(wide + 40, math.max(14, title:GetHeight()) * 3.2)
+  glow:SetVertexColor(SPARK_COLOR[1], SPARK_COLOR[2], SPARK_COLOR[3])
+  glow:SetAlpha(0)
+  risers[#risers + 1] = { region = glow, peak = 1, start = GetTime(), time = 1.8, block = block, id = block.id }
+  -- (twice over, for a brighter light)
+  local again = block.gftAcceptGlow2
+  if not again then
+    again = block:CreateTexture(nil, "OVERLAY")
+    again:SetTexture(Core.ASSETS.."softBackground")
+    again:SetBlendMode("ADD")
+    block.gftAcceptGlow2 = again
+  end
+  again:ClearAllPoints()
+  again:SetAllPoints(glow)
+  again:SetVertexColor(SPARK_COLOR[1], SPARK_COLOR[2], SPARK_COLOR[3])
+  again:SetAlpha(0)
+  risers[#risers + 1] = { region = again, peak = 0.7, start = GetTime(), time = 1.8, block = block, id = block.id }
+  riseDriver:Show()
+end
+
 function Core.AcceptSparks(block)
   local id = block and block.id
+  local glowAt = id and glowing[id]
+  if glowAt then
+    glowing[id] = nil
+    if GetTime() - glowAt < 3 then GlowName(block) end
+    return 0
+  end
   local trip = id and flying[id]
   if not trip then return 0 end
   flying[id] = nil
@@ -856,6 +1007,11 @@ end
 function Core.ShowAcceptSparks(questID)
   local block = FindBlock(questID)
   if not block then return end
+  if (Core.db.profile.acceptEffect or "sparks") == "glow" then
+    glowing[questID] = GetTime()
+    Core:Changed("questAdded", block)
+    return
+  end
   local width, height = _G.UIParent:GetSize()
   local x1, y1 = TrackerPoint()
   Sparks(questID, width * 0.2, height * 0.6, x1, y1)
@@ -877,7 +1033,7 @@ function Core.ShowXPBubbles(gold, questID)
     Core.QuestLeaving(block, function () C_Timer.After(1, function () block:SetAlpha(1) end) end)
   end
   local x, y = Source(questID)
-  if gold then Bubbles(questID, 0, 50000, x, y, span) else Bubbles(questID, (_G.UnitXPMax("player") or 1000) * 0.05, nil, x, y, span) end
+  if gold then Reward(questID, 0, 50000, x, y, span) else Reward(questID, (_G.UnitXPMax("player") or 1000) * 0.05, nil, x, y, span) end
 end
 
 local moneyBefore, moneyAt, goldWait
@@ -891,7 +1047,7 @@ local function GoldArrived()
   local gained = _G.GetMoney() - wait.before
   if gained <= 0 then return false end
   goldWait = nil
-  local ok, problem = pcall(Bubbles, wait.questID, 0, gained, wait.x, wait.y, wait.span, wait.at)
+  local ok, problem = pcall(Reward, wait.questID, 0, gained, wait.x, wait.y, wait.span, wait.at)
   if not ok then geterrorhandler()(problem) end
   return true
 end
@@ -925,7 +1081,7 @@ orbEvents:SetScript("OnEvent", function (_, event, questID, xp)
   local top = _G.UnitLevel("player") >= (_G.GetMaxPlayerLevel and _G.GetMaxPlayerLevel() or 60)
   -- (experience: into the bar)
   if xp > 0 and not top then
-    local ok, problem = pcall(Bubbles, questID, xp, nil, nil, nil, NameSpan(questID))
+    local ok, problem = pcall(Reward, questID, xp, nil, nil, nil, NameSpan(questID))
     if not ok then geterrorhandler()(problem) end
     return
   end
