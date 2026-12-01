@@ -68,6 +68,16 @@ local function FindBlock(questID)
   return block and block:IsVisible() and block or nil
 end
 
+-- The same, only if it can be seen (the tracker not faded out): where the
+-- reward's bubbles start
+local function SeenBlock(questID)
+  local block = FindBlock(questID)
+  if not block then return nil end
+  local alpha = block:GetEffectiveAlpha()
+  if Readable(alpha) and alpha < 0.5 then return nil end
+  return block
+end
+
 -- A picture of a quest: its name and objectives, top to bottom
 local function TakePicture(questID)
   local block = FindBlock(questID)
@@ -450,7 +460,7 @@ end
 -- The quest's name in the tracker, in the screen's units: from where to
 -- where it's written, and its middle's height
 local function NameSpan(questID)
-  local block = FindBlock(questID)
+  local block = SeenBlock(questID)
   local title = block and block.title
   if not (title and title:IsVisible()) then return nil end
   local left, bottom, width, height = title:GetRect()
@@ -475,10 +485,19 @@ end
 -- tracker, else a little under the screen's middle
 local function Source(questID)
   -- (the quest's line in the tracker first; else its window)
-  local block = FindBlock(questID)
+  local block = SeenBlock(questID)
   if block then
     local x, y = Middle(block)
     if x then return x, y end
+  end
+  -- (its zone minimized in the tracker: from the zone's title)
+  local zone = Core.ZoneOfQuest and Core.FindCollapsedZone and Core.FindCollapsedZone(Core.ZoneOfQuest(questID))
+  if zone and zone:IsVisible() then
+    local alpha = zone:GetEffectiveAlpha()
+    if not (Readable(alpha) and alpha < 0.5) then
+      local x, y = Middle(zone.text or zone)
+      if x then return x, y end
+    end
   end
   local window = _G.QuestFrame
   if window and window:IsVisible() then
@@ -1025,6 +1044,7 @@ Core.XPBarPoint = BarPoint
 -- quest's line in the tracker: Questmark.ShowXPBubbles(false, questID))
 function Core.ShowXPBubbles(gold, questID)
   questID = questID or 0
+  if Core.RevealNow and Core.FindBlock(questID) then Core.RevealNow() end
   local span = NameSpan(questID)
   if span and Core.QuestLeaving then
     -- (as at a turn-in: its line leaves too; it comes back with the next
@@ -1077,6 +1097,12 @@ orbEvents:SetScript("OnEvent", function (_, event, questID, xp)
   moneyBefore = nil
   if before and GetTime() - moneyAt > 120 then before = nil end
   if not Core:Animates() then return end
+  -- (the tracker faded out: shown at once, its quest's name, or its
+  -- minimized zone, seen leaving)
+  if Core.db.profile.turnInEffect ~= "off" and Core.RevealNow and (Core.FindBlock(questID)
+    or (Core.ZoneOfQuest and Core.FindCollapsedZone(Core.ZoneOfQuest(questID)))) then
+    Core.RevealNow()
+  end
   xp = tonumber(xp) or 0
   local top = _G.UnitLevel("player") >= (_G.GetMaxPlayerLevel and _G.GetMaxPlayerLevel() or 60)
   -- (experience: into the bar)

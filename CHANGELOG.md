@@ -10,6 +10,7 @@ Versions are named `X.Y.Z`: `0.x` while in beta.
 
 **Fixes**
 - Lower Blackrock Spire no longer shows as Upper.
+- Turn-in bubbles come from the tracker even when it's faded or the quest's zone is minimized.
 
 ## 0.6.0 (beta)
 

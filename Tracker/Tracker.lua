@@ -976,6 +976,12 @@ function Core.FindBlock(questID)
 end
 
 ---
+-- A minimized zone's title shown in the tracker (its quests aren't)
+function Core.FindCollapsedZone(zone)
+  return zone and zones.used["c:"..zone] or nil
+end
+
+---
 -- A title shown (for /qm testanim)
 function Core.FirstHeader()
   return headers.used.quests or headers.used.achievements or headers.used.recipes or headers.used.all

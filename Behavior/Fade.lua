@@ -154,6 +154,20 @@ ticker:SetScript("OnUpdate", function (_, elapsed)
   if state.alpha ~= state.target then MoveAlpha(profile, elapsed) end
 end)
 
+-- Shown at once, without its fade in and slide (a quest turned in: its
+-- name turns into bubbles right away, and was seen leaving an empty spot
+-- while the tracker was still coming back). Not when it stays hidden (in
+-- dungeons, Options).
+function Core.RevealNow()
+  local profile = Profile()
+  if state.inInstance and profile.instanceMode == "hide" then return end
+  Reveal()
+  state.target, state.alpha = 1, 1
+  slider:Hide()
+  Core.SetContentOffset(0)
+  Apply(1)
+end
+
 -- Objective changes that bring the tracker back
 local PROGRESS_EVENTS = {
   "QUEST_WATCH_UPDATE",       -- an objective of a tracked quest moved

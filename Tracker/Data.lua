@@ -194,6 +194,12 @@ function Core.FocusZone()
 end
 
 ---
+-- The zone a quest is listed under in the tracker (as last read)
+function Core.ZoneOfQuest(questID)
+  return questID and zoneOf[questID] or nil
+end
+
+---
 -- The quest moved on in a minimized zone: the zone opens, so you see it
 function Core.OpenZoneOf(questID)
   local zone = questID and zoneOf[questID]
