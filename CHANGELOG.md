@@ -11,6 +11,8 @@ Versions are named `X.Y.Z`: `0.x` while in beta.
 **Fixes**
 - Lower Blackrock Spire no longer shows as Upper.
 - Turn-in bubbles come from the tracker even when it's faded or the quest's zone is minimized.
+- Quest together: "quests only you have" also counts your done ones, so both sides match.
+- No more error with the mouse over the ping wheel.
 
 ## 0.6.0 (beta)
 

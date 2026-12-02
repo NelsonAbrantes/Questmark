@@ -73,6 +73,10 @@ local function IsTrackerPart(focus)
   for _ = 1, 20 do
     if not focus then return false end
     if focus == frame or focus == items then return true end
+    -- (a frame of the game's own that addons can't touch, like the ping
+    -- wheel's: not the tracker's. Asked for its parent, the game refused,
+    -- "Attempt to access forbidden object")
+    if focus.IsForbidden and focus:IsForbidden() then return false end
     focus = focus.GetParent and focus:GetParent()
   end
   return false

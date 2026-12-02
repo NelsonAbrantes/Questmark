@@ -1044,7 +1044,9 @@ Core.XPBarPoint = BarPoint
 -- quest's line in the tracker: Questmark.ShowXPBubbles(false, questID))
 function Core.ShowXPBubbles(gold, questID)
   questID = questID or 0
-  if Core.RevealNow and Core.FindBlock(questID) then Core.RevealNow() end
+  if Core.RevealNow and (Core.FindBlock(questID) or Core.FindCollapsedZone(Core.ZoneOfQuest(questID))) then
+    Core.RevealNow()
+  end
   local span = NameSpan(questID)
   if span and Core.QuestLeaving then
     -- (as at a turn-in: its line leaves too; it comes back with the next

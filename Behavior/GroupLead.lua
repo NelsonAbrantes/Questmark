@@ -729,8 +729,10 @@ local function Missing()
 end
 
 -- Your quests none of the others in the party has (to drop the old ones
--- and quest the same). Not the ones done: those are turned in instead.
--- Empty until someone's list is known.
+-- and quest the same). The ones done too, marked (the others see them in
+-- their "quests you don't have": the two counts matched only that way), but
+-- never abandoned: those are turned in instead. Empty until someone's list
+-- is known.
 local function OnlyMine()
   local list, names = {}, {}
   -- (only from whole lists: one with a part lost on the way showed quests
@@ -742,13 +744,15 @@ local function OnlyMine()
   for i = 1, C_QuestLog.GetNumQuestLogEntries() do
     local info = C_QuestLog.GetInfo(i)
     local questID = info and not info.isHeader and not info.isHidden and not info.isTask and info.questID
-    if questID and not C_QuestLog.IsComplete(questID) then
+    if questID then
       local someone = false
       for _, quests in ipairs(names) do
         local state = quests[questID]
         if state and state ~= "-" and state ~= "t" then someone = true break end
       end
-      if not someone then list[#list + 1] = { questID = questID, title = Title(questID) } end
+      if not someone then
+        list[#list + 1] = { questID = questID, title = Title(questID), done = C_QuestLog.IsComplete(questID) or nil }
+      end
     end
   end
   table.sort(list, function (a, b) return (a.title or "") < (b.title or "") end)
@@ -779,7 +783,9 @@ _G.StaticPopupDialogs.QUESTMARK_ABANDON_ALL = {
 
 function Core.AbandonOnlyMine(list)
   local ids = {}
-  for _, one in ipairs(list or {}) do ids[#ids + 1] = one.questID end
+  for _, one in ipairs(list or {}) do
+    if not one.done then ids[#ids + 1] = one.questID end
+  end
   if #ids == 0 then return end
   _G.StaticPopup_Show("QUESTMARK_ABANDON_ALL", #ids, nil, ids)
 end
@@ -1536,7 +1542,12 @@ function Core.LeadSection()
             break
           end
           local questID = one.questID
-          lines[#lines + 1] = {
+          -- (done: to turn in, not abandoned)
+          lines[#lines + 1] = one.done and {
+            key = "o"..questID, plain = true,
+            text = (one.title or ("Quest "..questID)).." |cff66ff66(done)|r",
+            tip = "Done: turn it in",
+          } or {
             key = "o"..questID, plain = true, text = one.title or ("Quest "..questID),
             onClick = function () Core.AbandonQuest(questID) end,
             tip = "Click to abandon it\n(right click: abandon all of them)",
@@ -1573,7 +1584,15 @@ end
 function Core.LeadMenu(root, entry)
   if entry and entry.kind == "groupOnly" then
     local only = entry.only or {}
-    root:CreateButton("Abandon all "..#only.." quests only you have", function () Core.AbandonOnlyMine(only) end)
+    local open = 0
+    for _, one in ipairs(only) do
+      if not one.done then open = open + 1 end
+    end
+    if open > 0 then
+      root:CreateButton("Abandon all "..open.." quests only you have (not the done ones)", function ()
+        Core.AbandonOnlyMine(only)
+      end)
+    end
     return
   end
   if entry and entry.kind == "groupMissing" then
